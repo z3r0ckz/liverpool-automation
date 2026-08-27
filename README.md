@@ -86,10 +86,10 @@ simplemente no puede hacer fallar el gate obligatorio. Ver `TEST_STRATEGY.md`
 encontrado.
 
 **Corrida exitosa:** _agrega tu badge/link aquí después del primer push, ej._
-`https://github.com/<tu-usuario>/<repo>/actions/workflows/test.yml`
+`https://github.com/z3r0ckz/liverpool-automation/actions/workflows/test.yml`
 
 ```md
-![E2E Tests](https://github.com/<tu-usuario>/<repo>/actions/workflows/test.yml/badge.svg)
+![E2E Tests](https://github.com/z3r0ckz/liverpool-automation/actions/workflows/test.yml/badge.svg)
 ```
 
 ## Estructura del proyecto

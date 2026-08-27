@@ -20,7 +20,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies
@@ -46,6 +46,22 @@ jobs:
         run: npx playwright test --project=firefox --project=webkit
         env:
           CI: true
+
+      # Uploaded immediately after the required run, BEFORE the Chromium
+      # step below. Playwright clears its `outputDir` (default
+      # `test-results/`, where junit.xml lives) at the start of every
+      # `playwright test` invocation — since the Chromium step runs next
+      # and doesn't use the junit reporter, it would silently wipe this
+      # file before we got a chance to upload it if this step came later
+      # (confirmed by a real run: "No files were found with the provided
+      # path: test-results/junit.xml").
+      - name: Upload JUnit results [required run]
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-results
+          path: test-results/junit.xml
+          retention-days: 14
 
       # Chromium still runs on every workflow execution for visibility —
       # it's never skipped — but it's informational and non-blocking:
@@ -77,14 +93,6 @@ jobs:
         with:
           name: playwright-html-report-chromium
           path: playwright-report-chromium/
-          retention-days: 14
-
-      - name: Upload JUnit results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: junit-results
-          path: test-results/junit.xml
           retention-days: 14
 
       - name: Upload traces/screenshots on failure
