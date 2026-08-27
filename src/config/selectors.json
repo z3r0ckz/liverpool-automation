@@ -1,0 +1,18 @@
+{
+  "header": {
+    "searchInputTestId": "blt26617d4f2e17657d-header-search-input",
+    "searchSuggestionTestIdPrefix": "blt26617d4f2e17657d-suggestion-",
+    "cookieBannerCloseButtonTestId": "ml-cookie-consent-ml-cookie-consent-close-button"
+  },
+  "results": {
+    "productListContainerId": "plp-page-card-product-list",
+    "productCardLinkTestIdSuffix": "-card-link",
+    "priceTestIdSuffix": "-price",
+    "sortButtonTestId": "dropdown-sorting-button",
+    "sortAscendingPriceLabelPattern": "menor precio",
+    "sortDescendingPriceLabelPattern": "mayor precio"
+  },
+  "urls": {
+    "searchResultsPathPattern": "/tienda(?:/[^?]*)?\\?s="
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+playwright-report/
+playwright-report-chromium/
+test-results/
+playwright/.cache/
+.env
+*.log
