@@ -85,7 +85,7 @@ simplemente no puede hacer fallar el gate obligatorio. Ver `TEST_STRATEGY.md`
 §2 para el razonamiento completo, incluyendo el bloqueo real "Access Denied"
 encontrado.
 
-**Corrida exitosa:** _agrega tu badge/link aquí después del primer push, ej._
+**Corrida exitosa:** 
 `https://github.com/z3r0ckz/liverpool-automation/actions/workflows/test.yml`
 
 ```md
