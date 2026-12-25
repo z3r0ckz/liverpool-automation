@@ -1,18 +1,21 @@
 {
   "header": {
-    "searchInputTestId": "blt26617d4f2e17657d-header-search-input",
-    "searchSuggestionTestIdPrefix": "blt26617d4f2e17657d-suggestion-",
-    "cookieBannerCloseButtonTestId": "ml-cookie-consent-ml-cookie-consent-close-button"
+    "searchInputLabelPattern": "^Buscar por producto",
+    "cookieBannerCloseTestId": "ml-cookie-consent-ml-cookie-consent-close-button"
   },
   "results": {
-    "productListContainerId": "plp-page-card-product-list",
-    "productCardLinkTestIdSuffix": "-card-link",
+    "productGridId": "plp-page-card-product-list",
+    "cardTestIdSuffix": "-card-card-link",
     "priceTestIdSuffix": "-price",
     "sortButtonTestId": "dropdown-sorting-button",
-    "sortAscendingPriceLabelPattern": "menor precio",
-    "sortDescendingPriceLabelPattern": "mayor precio"
+    "filterPanelTestId": "plp-page-plp-filter",
+    "sortAscendingLabel": "Menor precio"
+  },
+  "api": {
+    "searchPath": "/api/plp/search",
+    "sortAscendingValue": "sortPrice|0"
   },
   "urls": {
-    "searchResultsPathPattern": "/tienda(?:/[^?]*)?\\?s="
+    "resultsPath": "/tienda"
   }
 }

@@ -1,106 +1,45 @@
-import { Page, Locator } from '@playwright/test';
-import { clickWithRetry, settleAfterHydration } from '../utils/interactionHelpers';
+import { expect, Locator, Page } from '@playwright/test';
 import { SELECTORS } from '../config/selectors';
+import { assertNotBlocked } from '../utils/botProtection';
 
-
-async function isBlockedByBotProtection(page: Page): Promise<boolean> {
-  const bodyText = await page.locator('body').innerText().catch(() => '');
-  return /access denied/i.test(bodyText) && /edgesuite\.net|akamai/i.test(bodyText);
-}
-
+/** Encabezado del sitio: entrada, banner de cookies y buscador. */
 export class SearchPage {
-  readonly page: Page;
   readonly searchInput: Locator;
+  private readonly cookieBannerClose: Locator;
 
-  constructor(page: Page) {
-    this.page = page;
-
-    this.searchInput = page.locator(`[data-testid="${SELECTORS.header.searchInputTestId}"]`);
+  constructor(private readonly page: Page) {
+    // Por rol: existe un segundo buscador (móvil, oculto) con el mismo testid.
+    this.searchInput = page.getByRole('textbox', {
+      name: new RegExp(SELECTORS.header.searchInputLabelPattern),
+    });
+    this.cookieBannerClose = page.getByTestId(SELECTORS.header.cookieBannerCloseTestId);
   }
 
   async goto(): Promise<void> {
-    await this.gotoWithBotProtectionRetry('/');
-    await this.dismissCookieBannerIfPresent();
-    await settleAfterHydration(this.page);
+    // El banner aparece en cualquier momento: Playwright lo cierra solo cuando estorba a una acción.
+    await this.page.addLocatorHandler(this.cookieBannerClose, (close) => close.click());
+    // `load` puede no llegar nunca por los scripts de terceros.
+    await this.page.goto('/', { waitUntil: 'domcontentloaded' });
+    await assertNotBlocked(this.page);
   }
 
-  
-  private async gotoWithBotProtectionRetry(path: string, attempts = 3): Promise<void> {
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      await this.page.goto(path, { waitUntil: 'domcontentloaded' });
-
-      if (!(await isBlockedByBotProtection(this.page))) return;
-
-      if (attempt === attempts) {
-        throw new Error(
-          `Blocked by Akamai bot protection ("Access Denied") after ${attempts} attempts. ` +
-          'This is an infrastructure-level block on the automated browser, not a bug in this ' +
-          'framework — see TEST_STRATEGY.md §2. Options: reduce test frequency/parallelism, ' +
-          'retry later or from a different network/IP, or (for a real engagement) request an ' +
-          'IP allowlist from the site owner, or run against a staging environment instead.'
-        );
-      }
-
-      const backoffMs = attempt * 5_000;
-      console.warn(
-        `[bot-protection] Blocked on attempt ${attempt}/${attempts}, retrying in ${backoffMs}ms...`
-      );
-      await this.page.waitForTimeout(backoffMs);
-    }
-  }
-
-  async dismissCookieBannerIfPresent(): Promise<void> {
-    const closeButton = this.page.getByTestId(SELECTORS.header.cookieBannerCloseButtonTestId);
-    if (await closeButton.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await closeButton.click().catch(() => {});
-    }
-  }
-
-  
+  /**
+   * Escribe el término y envía con Enter. Al hidratarse, React puede vaciar el campo o ignorar el Enter sin
+   * dar error, así que se repite hasta que la URL confirme que se buscó exactamente `term`.
+   */
   async search(term: string): Promise<void> {
-    await clickWithRetry(this.page, this.searchInput.first());
-    await this.searchInput.first().fill(term);
+    const isResultsUrl = (url: URL) =>
+      url.pathname.startsWith(SELECTORS.urls.resultsPath) && url.searchParams.get('s') === term;
 
-    const suggestionSlug = term.trim().toLowerCase().replace(/\s+/g, '_');
-    const namedSuggestion = this.page.getByTestId(
-      `${SELECTORS.header.searchSuggestionTestIdPrefix}${suggestionSlug}`
-    );
-    const anySuggestion = this.page.locator(
-      `[data-testid^="${SELECTORS.header.searchSuggestionTestIdPrefix}"]`
-    );
+    await expect(async () => {
+      await this.searchInput.fill('');
+      await this.searchInput.pressSequentially(term);
+      await expect(this.searchInput).toHaveValue(term, { timeout: 1_000 });
+      await this.searchInput.press('Enter');
+      await this.page.waitForURL(isResultsUrl, { waitUntil: 'commit', timeout: 8_000 });
+    }).toPass({ timeout: 45_000 });
 
-    let suggestionToClick: Locator | null = null;
-    if (await namedSuggestion.first().isVisible({ timeout: 4_000 }).catch(() => false)) {
-      suggestionToClick = namedSuggestion.first();
-    } else if (await anySuggestion.first().isVisible({ timeout: 2_000 }).catch(() => false)) {
-      console.warn(
-        `[search] No suggestion testid matching "${suggestionSlug}" for term "${term}" — ` +
-        'falling back to the first available suggestion instead.'
-      );
-      suggestionToClick = anySuggestion.first();
-    } else {
-      console.warn(
-        `[search] No autocomplete suggestion appeared for "${term}" — falling back to Enter. ` +
-        'This may land on a different results view than the suggestion-driven flow; verify ' +
-        'sorting behaves correctly for this term if results look off.'
-      );
-    }
-
-    await Promise.all([
-      this.page.waitForURL(new RegExp(SELECTORS.urls.searchResultsPathPattern), {
-        timeout: 20_000,
-        waitUntil: 'domcontentloaded',
-      }),
-      suggestionToClick ? suggestionToClick.click() : this.page.keyboard.press('Enter'),
-    ]);
-
-    if (await isBlockedByBotProtection(this.page)) {
-      throw new Error(
-        'Blocked by Akamai bot protection ("Access Denied") mid-flow, right after searching. ' +
-        'See TEST_STRATEGY.md §2 — this is an infrastructure-level block, not a framework bug.'
-      );
-    }
-
-    await settleAfterHydration(this.page);
+    await this.page.waitForLoadState('domcontentloaded');
+    await assertNotBlocked(this.page);
   }
 }

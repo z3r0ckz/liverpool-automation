@@ -5,100 +5,85 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      update_snapshots:
+        description: Regenerar los baselines visuales de Linux (se descargan como artifact)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  e2e:
-    name: Run Playwright E2E suite
+  quality:
+    name: Tipos, lint y pruebas unitarias
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
+    timeout-minutes: 10
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run test:unit
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install Playwright browsers
-        run: npx playwright install --with-deps
-
-      # REQUIRED GATE — Firefox + WebKit. Chosen deliberately, not
-      # arbitrarily: Liverpool runs Akamai Bot Manager, and every real run
-      # of this suite (see TEST_STRATEGY.md §2) showed it specifically and
-      # consistently blocking Chromium — automated via CDP (Chrome
-      # DevTools Protocol), which is more fingerprintable to bot-management
-      # vendors than Firefox/WebKit's different automation protocols —
-      # while Firefox and WebKit ran clean every single time. GitHub-hosted
-      # runners' shared datacenter IP ranges are exactly the kind bot
-      # management scrutinizes hardest. Gating the required pipeline on the
-      # two browsers that have actually proven reliable against this real
-      # target avoids a false-red pipeline caused by third-party
-      # infrastructure outside this framework's control, while still
-      # genuinely exercising the full suite headlessly.
-      - name: Run tests (headless) — Firefox + WebKit [required]
-        run: npx playwright test --project=firefox --project=webkit
-        env:
-          CI: true
-
-      # Uploaded immediately after the required run, BEFORE the Chromium
-      # step below. Playwright clears its `outputDir` (default
-      # `test-results/`, where junit.xml lives) at the start of every
-      # `playwright test` invocation — since the Chromium step runs next
-      # and doesn't use the junit reporter, it would silently wipe this
-      # file before we got a chance to upload it if this step came later
-      # (confirmed by a real run: "No files were found with the provided
-      # path: test-results/junit.xml").
-      - name: Upload JUnit results [required run]
-        if: always()
-        uses: actions/upload-artifact@v4
+  e2e:
+    name: E2E ${{ matrix.browser }}${{ matrix.informative && ' (informativo)' || '' }}
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Akamai bloquea a Chromium automatizado; su resultado se publica pero no decide el pipeline.
+    continue-on-error: ${{ matrix.informative }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { browser: firefox, informative: false }
+          - { browser: webkit, informative: false }
+          - { browser: chromium, informative: true }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          name: junit-results
-          path: test-results/junit.xml
-          retention-days: 14
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
 
-      # Chromium still runs on every workflow execution for visibility —
-      # it's never skipped — but it's informational and non-blocking:
-      # `continue-on-error: true` means an Akamai block here (Liverpool's
-      # infrastructure decision about this browser's automation
-      # fingerprint, not a defect in this suite) never fails the pipeline.
-      # Its own HTML report is uploaded separately so it can still be
-      # reviewed directly (e.g. to confirm an "Access Denied" screenshot).
-      - name: Run tests (headless) — Chromium [informational, non-blocking]
-        if: always()
-        continue-on-error: true
-        run: npx playwright test --project=chromium --reporter=list,html
-        env:
-          CI: true
-          PLAYWRIGHT_HTML_REPORT: playwright-report-chromium
+      - name: Pruebas headless
+        if: ${{ !inputs.update_snapshots }}
+        run: npx playwright test --project=${{ matrix.browser }}
 
-      - name: Upload HTML report [required]
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Regenerar baselines visuales
+        if: ${{ inputs.update_snapshots }}
+        run: npx playwright test tests/visual.spec.ts --project=${{ matrix.browser }} --update-snapshots
+
+      - name: Publicar baselines visuales
+        if: ${{ inputs.update_snapshots }}
+        uses: actions/upload-artifact@v7
         with:
-          name: playwright-html-report
+          name: baselines-${{ matrix.browser }}
+          path: tests/visual.spec.ts-snapshots/*-linux.png
+
+      - name: Publicar reporte HTML
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report-${{ matrix.browser }}
           path: playwright-report/
-          retention-days: 14
+          retention-days: 30
 
-      - name: Upload HTML report — Chromium [informational]
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
+      - name: Publicar JUnit
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
         with:
-          name: playwright-html-report-chromium
-          path: playwright-report-chromium/
-          retention-days: 14
-
-      - name: Upload traces/screenshots on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-artifacts-on-failure
-          path: test-results/
-          retention-days: 14
+          name: junit-${{ matrix.browser }}
+          path: test-results/junit.xml
+          retention-days: 30
