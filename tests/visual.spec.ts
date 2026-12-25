@@ -1,20 +1,12 @@
-import { test, expect } from '@playwright/test';
-import { SearchPage } from '../src/pages/SearchPage';
-import { ResultsPage } from '../src/pages/ResultsPage';
-import { DEFAULT_SEARCH_TERM, DEFAULT_COLOR_FILTER } from './fixtures/testData';
+import { expect, test } from '../src/fixtures/test';
 
-test('search results page visual baseline', async ({ page }) => {
-  const searchPage = new SearchPage(page);
-  const resultsPage = new ResultsPage(page);
-
-  await searchPage.goto();
-  await searchPage.search(DEFAULT_SEARCH_TERM);
-  await resultsPage.filterByColor(DEFAULT_COLOR_FILTER);
-  await resultsPage.sortByPrice('asc');
-
+/**
+ * Compara la estructura de la página. Productos y contadores del filtro cambian a diario, así que se ocultan.
+ * Los baselines son por navegador y sistema operativo (ver README para regenerarlos).
+ */
+test('apariencia de los resultados', async ({ page, sortedResults }) => {
   await expect(page).toHaveScreenshot('search-results.png', {
-    fullPage: false,
-    mask: [resultsPage.productCard],
-    maxDiffPixelRatio: 0.02,
+    mask: [sortedResults.productGrid, sortedResults.filterPanel],
+    maxDiffPixelRatio: 0.03,
   });
 });

@@ -1,112 +1,105 @@
-import { Page, Locator, expect } from '@playwright/test';
-import { Product } from '../types/product';
-import { parsePrice } from '../utils/priceParser';
-import { clickWithRetry, settleAfterHydration } from '../utils/interactionHelpers';
+import { expect, Locator, Page, Request } from '@playwright/test';
+import { SearchResponse } from '../api/searchResponse';
 import { SELECTORS } from '../config/selectors';
+import { Product } from '../utils/crossValidate';
+import { parsePrice } from '../utils/priceParser';
 
-
+/** Listado de resultados: filtro de color, orden y lectura de productos. */
 export class ResultsPage {
-  readonly page: Page;
-  readonly productCard: Locator;
+  readonly productGrid: Locator;
+  readonly productCards: Locator;
+  readonly filterPanel: Locator;
   readonly sortButton: Locator;
 
-  constructor(page: Page) {
-    this.page = page;
+  constructor(private readonly page: Page) {
+    const { productGridId, cardTestIdSuffix, filterPanelTestId, sortButtonTestId } = SELECTORS.results;
+    this.productGrid = page.locator(`#${productGridId}`);
+    this.productCards = this.productGrid
+      .locator(`a[data-testid$="${cardTestIdSuffix}"]`)
+      .filter({ visible: true });
+    this.filterPanel = page.getByTestId(filterPanelTestId);
+    this.sortButton = page.getByTestId(sortButtonTestId);
+  }
 
-    this.productCard = page.locator(
-      `#${SELECTORS.results.productListContainerId} a[data-testid$="${SELECTORS.results.productCardLinkTestIdSuffix}"]`
+  async waitForResults(): Promise<void> {
+    await expect(this.productCards.first()).toBeVisible();
+  }
+
+  colorCheckbox(color: string): Locator {
+    // El nombre accesible incluye el contador: "Blanco(79)".
+    return this.page.getByRole('checkbox', { name: new RegExp(`^${color}\\s*\\(`) });
+  }
+
+  /** Marca el color y devuelve la respuesta de red que produjo. */
+  async filterByColor(color: string): Promise<SearchResponse> {
+    const checkbox = this.colorCheckbox(color);
+    const response = await this.captureSearch(async () => {
+      // click() y no check(): el sitio marca la casilla hasta que llega la respuesta.
+      if (!(await checkbox.isChecked())) await checkbox.click();
+    });
+    await expect(checkbox).toBeChecked();
+    return response;
+  }
+
+  /** Ordena de menor a mayor precio y devuelve la respuesta de red que produjo. */
+  async sortByPriceAscending(): Promise<SearchResponse> {
+    const { sortAscendingLabel } = SELECTORS.results;
+    const option = this.page.getByRole('option', { name: sortAscendingLabel });
+    const response = await this.captureSearch(
+      async () => {
+        if (!(await option.isVisible())) await this.sortButton.click();
+        await option.click();
+      },
+      (request) => request.postDataJSON()?.sortOption === SELECTORS.api.sortAscendingValue,
     );
-    this.sortButton = page.getByTestId(SELECTORS.results.sortButtonTestId);
+    await expect(this.sortButton).toContainText(sortAscendingLabel);
+    return response;
   }
 
-  async filterByColor(color: string): Promise<void> {
-    await settleAfterHydration(this.page);
-
-    const colorButton = this.page.getByRole('button', { name: color, exact: true });
-    await clickWithRetry(this.page, colorButton);
-    await this.waitForResultsRefresh();
-  }
-
-  async sortByPrice(direction: 'asc' | 'desc', attempts = 3): Promise<void> {
-    const labelPattern =
-      direction === 'asc'
-        ? SELECTORS.results.sortAscendingPriceLabelPattern
-        : SELECTORS.results.sortDescendingPriceLabelPattern;
-
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      await settleAfterHydration(this.page);
-      await clickWithRetry(this.page, this.sortButton);
-      const option = this.page.getByRole('option', { name: new RegExp(labelPattern, 'i') });
-      await clickWithRetry(this.page, option);
-
-      const sortApplied = await this.page
-        .waitForURL(/[?&]sort=sortPrice/i, { timeout: 8_000 })
-        .then(() => true)
-        .catch(() => false);
-
-      if (sortApplied) {
-        await this.waitForResultsRefresh();
-        return;
-      }
-
-      console.warn(
-        `[sort] Attempt ${attempt}/${attempts}: clicking "${direction}" price sort didn't update ` +
-        'the URL\'s sort param — likely the hydration-timing race described above. Retrying...'
-      );
-    }
-
-    throw new Error(
-      `Sort by price (${direction}) did not take effect after ${attempts} attempts — the URL's ` +
-      "sort query param never appeared, meaning the click never actually registered with the " +
-      'page\'s sort handler. This is a known hydration-timing race on this site, not a selector ' +
-      'problem — see TEST_STRATEGY.md for details.'
+  /** Nombre y precio de los primeros `count` productos, en el orden en que se ven. */
+  async firstProducts(count: number): Promise<Product[]> {
+    const { cardTestIdSuffix, priceTestIdSuffix } = SELECTORS.results;
+    const cards = (await this.productCards.all()).slice(0, count);
+    return Promise.all(
+      cards.map(async (card) => ({
+        id: ((await card.getAttribute('data-testid')) ?? '').replace(cardTestIdSuffix, ''),
+        name: (await card.getByRole('heading', { level: 3 }).innerText()).trim(),
+        price: parsePrice(
+          (await card.locator(`[data-testid$="${priceTestIdSuffix}"]`).first().textContent()) ?? '',
+        ),
+      })),
     );
   }
 
-  private async waitForResultsRefresh(): Promise<void> {
-    // Filtering/sorting re-renders the grid client-side after the initial
-    // SSR paint. networkidle is used only as a soft settle signal here
-    // (the site has continuous background beacon traffic that can prevent
-    // it from ever fully resolving), with product-grid visibility as the
-    // real completion signal.
-    await this.page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {});
-    await expect(this.productCard.first()).toBeVisible({ timeout: 15_000 });
-  }
+  /**
+   * Ejecuta `action` y devuelve la respuesta de búsqueda que provoca, ya pintada en el listado.
+   * Si el clic cae antes de que React hidrate el control no hay petición: por eso se reintenta la acción
+   * completa hasta ver la respuesta, en lugar de esperar un tiempo fijo.
+   */
+  private async captureSearch(
+    action: () => Promise<void>,
+    matches: (request: Request) => boolean = () => true,
+  ): Promise<SearchResponse> {
+    let body: SearchResponse | undefined;
 
-  async extractFirstNProducts(n: number): Promise<Product[]> {
-    await expect(this.productCard.first()).toBeVisible({ timeout: 15_000 });
+    await expect(async () => {
+      const [response] = await Promise.all([
+        this.page.waitForResponse(
+          (res) => new URL(res.url()).pathname === SELECTORS.api.searchPath && matches(res.request()),
+          { timeout: 10_000 },
+        ),
+        action(),
+      ]);
+      expect(response.status(), `${SELECTORS.api.searchPath} respondió ${response.status()}`).toBe(200);
+      body = (await response.json()) as SearchResponse;
+    }).toPass({ timeout: 40_000 });
 
-    const cards = this.productCard;
-    const totalCount = await cards.count();
-    const products: Product[] = [];
-    const seenProductIds = new Set<string>();
-
-    for (let i = 0; i < totalCount && products.length < n; i++) {
-      const card = cards.nth(i);
-
-      const testId = await card.getAttribute('data-testid');
-      const productId =
-        testId?.slice(0, -SELECTORS.results.productCardLinkTestIdSuffix.length) ?? `__index-${i}`;
-
-      if (seenProductIds.has(productId)) continue; // duplicate DOM render of the same product — skip
-      seenProductIds.add(productId);
-
-      const nameLocator = card.locator('h3').first();
-      const priceLocator = card.locator(`[data-testid$="${SELECTORS.results.priceTestIdSuffix}"]`).first();
-
-      const name = (await nameLocator.textContent())?.trim() ?? '';
-      const rawPrice = (await priceLocator.textContent())?.trim() ?? '';
-
-      if (!name || !rawPrice) {
-        throw new Error(
-          `Could not extract product #${products.length + 1} (card index ${i}): name="${name}" rawPrice="${rawPrice}". ` +
-          `Verify selectors in src/config/selectors.json.`
-        );
-      }
-
-      products.push({ name, price: parsePrice(rawPrice) });
-    }
-
-    return products;
+    const firstRecord = body!.data.records[0];
+    expect(firstRecord, 'la búsqueda no devolvió productos').toBeDefined();
+    await expect(this.productCards.first()).toHaveAttribute(
+      'data-testid',
+      firstRecord.productId + SELECTORS.results.cardTestIdSuffix,
+    );
+    return body!;
   }
 }
